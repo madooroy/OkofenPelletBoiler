@@ -49,10 +49,19 @@ get_lock() {                        # $1 = seconds to wait
     return 0
 }
 
+pids() {                            # PIDs of --serve copies, read from /proc
+    local d c                       # (DSM has pkill but no pgrep)
+    for d in /proc/[0-9]*; do
+        [ -r "$d/cmdline" ] || continue
+        c=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null) || continue
+        [[ $c =~ $PATTERN ]] && echo "${d#/proc/}"
+    done
+}
+
 start_serve() {                     # the Boot-up task's three lines, plus a
     pkill -f "$PATTERN"             # forced stop for a copy that ignores the
     sleep 2                         # normal one (a frozen process would keep
-    if pgrep -f "$PATTERN" >/dev/null; then   # the port and block the new copy)
+    if [ -n "$(pids)" ]; then       # the port and block the new copy)
         pkill -9 -f "$PATTERN"
         sleep 1
     fi
@@ -71,7 +80,6 @@ get_lock 0 || exit 0                 # a check is already running
 uptime_s() { cut -d. -f1 /proc/uptime; }
 [ "$(uptime_s)" -lt "$BOOT_GRACE" ] && exit 0   # let the Boot-up task start it
 
-pids() { pgrep -f "$PATTERN"; }
 age_of() {                          # seconds since process $1 started
     local start clk
     start=$(awk '{print $22}' "/proc/$1/stat" 2>/dev/null) || return 1
