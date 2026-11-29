@@ -1248,10 +1248,11 @@ td:last-child{text-align:right}
 .ashhead{display:flex;justify-content:space-between;font-size:.9rem;margin-bottom:.3rem}
 .ashhead span:first-child{color:#9c9;font-weight:600}
 .ashhead .warn{color:#e0a100}.ashhead .full{color:#ff6b5a;font-weight:700}
-.ashbar{height:18px;background:#8c8c8c;border-radius:9px;overflow:hidden}
+.ashbar{height:18px;background:#8c8c8c;border-radius:9px;overflow:hidden;
+  outline:2px solid #d0d0d0;outline-offset:2px}
 .ashbar div{height:100%;background:#111}
-.ashbar.warn{outline:2px solid #e0a100;outline-offset:2px}
-.ashbar.full{outline:2px solid #d23b2a;outline-offset:2px}
+.ashbar.warn{outline-color:#e0a100}
+.ashbar.full{outline-color:#d23b2a}
 .ashends{display:flex;justify-content:space-between;font-size:.75rem;color:#aaa;margin-top:.2rem}
 .ashnote{font-size:.8rem;color:#aaa;margin-top:.2rem}
 form.ashform{text-align:center;margin:.6rem 0 0}
