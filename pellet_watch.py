@@ -355,10 +355,20 @@ def _number(value):
     return float(str(value).replace(",", ""))
 
 
+BOILER_GAP_S = 3.0      # the boiler's JSON server refuses (HTTP 401) a request
+_LAST_READ = [0.0]      # that comes less than 2.5 s after the previous one
+
+
 def read_boiler_once():
     url = "http://%s:%s/%s/all" % (BOILER_IP, JSON_PORT,
                                    urllib.parse.quote(JSON_PASSWORD, safe=""))
-    raw = urllib.request.urlopen(url, timeout=20).read()
+    gap = BOILER_GAP_S - (time.time() - _LAST_READ[0])
+    if gap > 0:                          # space our own reads
+        time.sleep(gap)
+    try:
+        raw = urllib.request.urlopen(url, timeout=20).read()
+    finally:
+        _LAST_READ[0] = time.time()
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -458,12 +468,22 @@ def _text(value):
 def read_boiler(attempts=3, wait=10):
     """(burner hours, burner starts or None, extra readings dict). Retries,
     because the boiler's JSON server is sometimes briefly busy."""
-    for i in range(attempts):
+    retried_401 = False
+    i = 0
+    while i < attempts:
         try:
             return read_boiler_once()
         except Exception as e:           # network, HTTP, JSON or missing field
             error = e
-            if i < attempts - 1:
+            if (isinstance(e, urllib.error.HTTPError) and e.code == 401
+                    and not retried_401):
+                # Too soon after another read (e.g. the minute logger's):
+                # one extra try after the boiler's 2.5 s spacing.
+                retried_401 = True
+                time.sleep(BOILER_GAP_S)
+                continue
+            i += 1
+            if i < attempts:
                 time.sleep(wait)
     # Never let the password reach a message, the page or an email.
     raise RuntimeError(str(error).replace(JSON_PASSWORD, "***")
