@@ -228,6 +228,25 @@ python3 pellet_watch.py --undo                 # undo the last restart
 
 Readings that can't be right (higher than the boiler's current reading, far in the past, or not a number) are refused. Each restart is logged in the state file with the old and new readings, which is what `--undo` uses.
 
+## Ash bin
+
+The page shows a second bar under the dial: burner hours since the ash bin was
+last emptied, filling from empty (left) to full (right). It turns amber at
+`ASH_WARN_HOURS` (450) and red at `ASH_EMPTY_HOURS` (500), with a push and an
+email at each, then a daily reminder until you empty it. These alerts never
+change the exit code, so they don't trigger a DSM email.
+
+After emptying, press **Ash bin emptied** on the page, or run:
+
+```
+python3 pellet_watch.py --ash-emptied           # from the current reading
+python3 pellet_watch.py --ash-emptied 12835     # it was emptied at 12,835 burner hours
+```
+
+The first run after installing starts the ash count from the current reading;
+use the second form to start it from an earlier emptying. Set
+`"ASH_EMPTY_HOURS": 0` to turn the ash bin off.
+
 ## Check that it's working
 
 Run these on the machine running the script, from the script's folder (on a Synology NAS: `cd /volume1/scripts/pellet_watch` after logging in with SSH).

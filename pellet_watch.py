@@ -110,6 +110,12 @@ ORDERED_QUIET_DAYS = 14          # after "Pellets ordered", pause the daily
                                  # reminders this long (then they resume, in
                                  # case the delivery was never recorded)
 REMINDER_HOUR = 8
+# Ash bin: burner hours between emptyings. The page shows a bar that fills from
+# empty to full; a push/email goes out at ASH_WARN_HOURS and at ASH_EMPTY_HOURS
+# (then daily, with DAILY_REMINDER) until "Ash bin emptied" is pressed.
+# ASH_EMPTY_HOURS = 0 turns it off.
+ASH_EMPTY_HOURS = 500
+ASH_WARN_HOURS = 450
 # Your pellet supplier's ordering page. Added to order alerts (email and push)
 # and shown as a button on the status page once it's time to order. "" = none.
 ORDER_URL = ""
@@ -222,6 +228,7 @@ SETTING_TYPES = {
     "SERVE_PORT": int, "STALE_HOURS": (int, float), "MILESTONES": list,
     "DAILY_REMINDER": bool, "REMINDER_HOUR": int, "ORDER_URL": str,
     "ORDERED_QUIET_DAYS": (int, float),
+    "ASH_EMPTY_HOURS": (int, float), "ASH_WARN_HOURS": (int, float),
     "NTFY_TOPIC": str, "NTFY_SERVER": str, "SMTP_HOST": str, "SMTP_PORT": int,
     "SMTP_USER": str, "SMTP_PASSWORD": str, "MAIL_TO": (list, str), "PAGE_URL": str, "ALLOWED_HOSTS": list,
     "TEMP_UNIT": str, "TEMP_FACTOR": (int, float),
@@ -306,6 +313,9 @@ def load_config():
         if not 0 < order < stop:
             raise SetupError("%s_ORDER (%s) must be above 0 and below %s_STOP (%s)"
                              % (season, order, season, stop))
+    if g["ASH_EMPTY_HOURS"] and not 0 < g["ASH_WARN_HOURS"] < g["ASH_EMPTY_HOURS"]:
+        raise SetupError("ASH_WARN_HOURS must be above 0 and below ASH_EMPTY_HOURS "
+                         "(or set ASH_EMPTY_HOURS to 0 to turn the ash bin off)")
     for f in g["MILESTONES"]:
         if not isinstance(f, (int, float)) or isinstance(f, bool) or not 0 < f < 1:
             raise SetupError("MILESTONES must be fractions between 0 and 1, e.g. "
@@ -1064,6 +1074,121 @@ def ordered_form(state, level):
 </script>""" % SERVE_PORT
 
 
+# --- ash bin ---------------------------------------------------------------
+
+def ash_used(state, now_hours):
+    """(hours since the ash bin was emptied, level) or None when off/unknown.
+    level is "ok", "warn" or "full"."""
+    ash = (state or {}).get("ash")
+    if not ASH_EMPTY_HOURS or not ash or now_hours is None:
+        return None
+    used = max(0.0, now_hours - ash["baseline"])
+    level = ("full" if used >= ASH_EMPTY_HOURS else
+             "warn" if used >= ASH_WARN_HOURS else "ok")
+    return used, level
+
+
+def pick_ash_alert(state, now_hours):
+    """The ash alert due on this check (and marks it sent), or None."""
+    got = ash_used(state, now_hours)
+    if not got:
+        return None
+    used, level = got
+    ash = state["ash"]
+    sent = ash.setdefault("notified", [])
+    if level == "full":
+        if "full" not in sent:
+            sent.append("full")
+            ash["last_reminder"] = time.time()
+            return ("Empty the ash bin. %.0f burner hours since it was last emptied "
+                    "(empty every %d h)." % (used, ASH_EMPTY_HOURS))
+        last = ash.get("last_reminder") or 0
+        if (DAILY_REMINDER and time.strftime("%Y-%m-%d", time.localtime(last))
+                != time.strftime("%Y-%m-%d") and time.localtime().tm_hour >= REMINDER_HOUR):
+            ash["last_reminder"] = time.time()
+            return ("Reminder: empty the ash bin. %.0f burner hours since it was "
+                    "last emptied." % used)
+    elif level == "warn" and "warn" not in sent:
+        sent.append("warn")
+        return ("Ash bin nearly full. %.0f of %d burner hours; plan to empty it "
+                "soon." % (used, ASH_EMPTY_HOURS))
+    return None
+
+
+def ash_section(state, now_hours, rate):
+    """Bar under the dial: fills left (empty) to right (full)."""
+    got = ash_used(state, now_hours)
+    if not got:
+        return ""
+    used, level = got
+    left = ASH_EMPTY_HOURS - used
+    if level == "full":
+        note = "Due now: empty the ash bin."
+    elif rate:
+        days = left / rate
+        note = ("About %s left at the current pace"
+                % ("%.0f days" % days if days < 14 else "%.0f weeks" % (days / 7)))
+    else:
+        note = "%.0f h left" % left
+    return """
+<div class="ash">
+<div class="ashhead"><span>Ash bin</span><span class="%s">%.0f of %d h</span></div>
+<div class="ashbar %s" role="img" aria-label="Ash bin %.0f of %d hours"><div style="width:%.1f%%"></div></div>
+<div class="ashends"><span>Empty</span><span>Full</span></div>
+<div class="ashnote">%s</div>
+<form method="post" class="ashform" onsubmit="return confirm('Ash bin emptied? This restarts the ash count from now.')">
+<input type="hidden" name="back" value="">
+<button type="submit" class="small">Ash bin emptied</button></form>
+<script>
+(function () {
+  var fs = document.querySelectorAll("form.ashform");
+  for (var i = 0; i < fs.length; i++) {
+    fs[i].action = "http://" + location.hostname + ":%d/ash";
+    fs[i].back.value = location.href;
+  }
+})();
+</script>
+</div>""" % (level, used, ASH_EMPTY_HOURS, level, used, ASH_EMPTY_HOURS,
+             min(100.0, 100.0 * used / ASH_EMPTY_HOURS), note, SERVE_PORT)
+
+
+def ash_emptied(value=None):
+    """Restart the ash count from VALUE burner hours (or the current reading),
+    then refresh the page."""
+    if not ASH_EMPTY_HOURS:
+        print("The ash bin is turned off (ASH_EMPTY_HOURS is 0).")
+        return 2
+    try:
+        now_hours = read_boiler(attempts=2)[0]
+    except Exception as e:
+        if value is None:
+            print("Could not read the boiler: %s. The ash count was NOT restarted." % e)
+            return 2
+        now_hours = None
+    new = now_hours if value is None else value
+    if not math.isfinite(new) or new <= 0 or (now_hours is not None and new > now_hours):
+        raise SetupError("%s is not a plausible burner-hours reading (boiler reads %s)."
+                         % (new, "?" if now_hours is None else "%.0f" % now_hours))
+    with Lock():
+        state = load_state()
+        if state is None:
+            print("No count yet: run pellet_watch.py once first.")
+            return 2
+        old = state.get("ash") or {}
+        hist = (old.get("emptied") or []) + [{"time": time.time(), "baseline": new,
+                                              "old_baseline": old.get("baseline")}]
+        state["ash"] = {"baseline": new, "notified": [], "emptied": hist[-30:]}
+        save_state(state)
+    print("Ash count restarted from %.0f burner hours; empty again at %.0f h."
+          % (new, new + ASH_EMPTY_HOURS))
+    sys.stdout.flush()
+    try:
+        run(interactive=True, attempts=1)
+    except Exception as e:
+        print("Saved; the page updates at the next check (%s)." % e)
+    return 0
+
+
 def reset_form(now_hours):
     """The "Pellets delivered" button. It posts to this script's --serve mode
     on SERVE_PORT of the same machine, which restarts the count and sends the
@@ -1119,6 +1244,18 @@ td:last-child{text-align:right}
 .reset button{width:100%;padding:.7rem;font-size:1rem;font-weight:700;border:0;
   border-radius:.4rem;background:#3a9a3a;color:#fff}
 .hint{color:#999;font-size:.8rem}
+.ash{max-width:20rem;margin:1rem auto .5rem}
+.ashhead{display:flex;justify-content:space-between;font-size:.9rem;margin-bottom:.3rem}
+.ashhead span:first-child{color:#9c9;font-weight:600}
+.ashhead .warn{color:#e0a100}.ashhead .full{color:#ff6b5a;font-weight:700}
+.ashbar{height:18px;background:#8c8c8c;border-radius:9px;overflow:hidden}
+.ashbar div{height:100%;background:#111}
+.ashbar.warn{outline:2px solid #e0a100;outline-offset:2px}
+.ashbar.full{outline:2px solid #d23b2a;outline-offset:2px}
+.ashends{display:flex;justify-content:space-between;font-size:.75rem;color:#aaa;margin-top:.2rem}
+.ashnote{font-size:.8rem;color:#aaa;margin-top:.2rem}
+form.ashform{text-align:center;margin:.6rem 0 0}
+form.ashform button{padding:.3rem .8rem;border-radius:.5rem;border:0;background:#555;color:#fff;font-size:.9rem}
 """
 
 
@@ -1168,6 +1305,7 @@ def render_page(now_hours, state, level, error=None, extra=None):
 %s
 <div class="big">%.0f <span>of %d h</span></div>
 %s
+%s
 <table>
 <tr><td>Hours until order point</td><td>%s</td></tr>
 <tr><td>Burner run time%s</td><td>%s h</td></tr>
@@ -1178,6 +1316,7 @@ def render_page(now_hours, state, level, error=None, extra=None):
 </table>
 %s""" % (colors[level], labels[level], gauge_svg(used, order, stop), used, stop,
          order_button + ordered_form(state, level),
+         ash_section(state, now_hours, rate),
          "%.0f h" % left if left > 0 else "now",
          " (last known)" if error else " now", format(now_hours, ",.0f"),
          delivered_on, format(baseline, ",.0f"),
@@ -1296,6 +1435,9 @@ def run(delivered=False, new_baseline=None, interactive=False, attempts=3):
                    "is %d h, hard stop %d h. Boiler reads %.0f h."
                    % (used, season.lower(), order, stop, now_hours))
         alert = pick_alert(state, used, order, stop, level)
+        if ASH_EMPTY_HOURS and not state.get("ash"):
+            state["ash"] = {"baseline": now_hours, "notified": []}   # count from now
+        ash_alert = pick_ash_alert(state, now_hours)
         if not interactive:
             pending = state.pop("pending_alert", None)
             if pending and not alert:    # an earlier button press couldn't send it
@@ -1328,6 +1470,16 @@ def run(delivered=False, new_baseline=None, interactive=False, attempts=3):
                       "check will repeat it.")
     else:
         print(summary)
+    if ash_alert:                        # after the pellet alert (whose headline
+        subject = ash_alert.split(". ")[0].rstrip(".")   # must stay first); never changes rc
+        print(ash_alert)
+        try:
+            pushed = push(subject, ash_alert, PAGE_URL, priority="default")
+            mailed = send_mail(subject, ash_alert + "\n\n" + (PAGE_URL or ""))
+            if not (pushed or mailed):
+                print("(ash alert: no push or email could be sent)")
+        except Exception as e:
+            print("ash alert: %s" % e)
     if first_run and not delivered:
         print("First run: counting from %.0f h. If your last delivery was "
               "earlier, run with --delivered <hours at delivery>." % state["baseline"])
@@ -1414,6 +1566,11 @@ def status():
              extra.get("state") if extra.get("state") is not None else "?",
              "?" if extra.get("modulation") is None else "%.0f%%" % extra["modulation"],
              fmt_temp(sug, 1), note))
+    got = ash_used(state, now_hours)
+    if got:
+        print("Ash bin: %.0f of %d burner hours since it was emptied (%s)."
+              % (got[0], ASH_EMPTY_HOURS, {"ok": "OK", "warn": "nearly full",
+                                           "full": "EMPTY IT"}[got[1]]))
     return 0
 
 
@@ -1536,7 +1693,7 @@ class ResetHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
-        if path not in ("/reset", "/ordered"):
+        if path not in ("/reset", "/ordered", "/ash"):
             return self._send(404, "Not found")
         # Only accept the form from a page on this same machine.
         if not self._host_ok():
@@ -1557,7 +1714,9 @@ class ResetHandler(BaseHTTPRequestHandler):
         length = max(0, min(length, 1000))
         form = urllib.parse.parse_qs(self.rfile.read(length).decode("utf-8", "replace"))
         back_link = "<a href='javascript:history.back()'>Back</a>"
-        if path == "/ordered":
+        if path == "/ash":
+            command = ["--ash-emptied"]
+        elif path == "/ordered":
             action = form.get("action", [""])[0]
             if action not in ("yes", "cancel"):
                 return self._send(400, "<p>Unknown action. %s</p>" % back_link)
@@ -1584,8 +1743,9 @@ class ResetHandler(BaseHTTPRequestHandler):
             output, ok = "Timed out waiting for the boiler.", False
         print(output)
         if not ok:
-            what = ("The order mark was not changed." if path == "/ordered"
-                    else "The count was not restarted.")
+            what = {"/ordered": "The order mark was not changed.",
+                    "/ash": "The ash count was not restarted."}.get(
+                        path, "The count was not restarted.")
             return self._send(400, "<p>%s</p><pre>%s</pre><p>%s</p>"
                               % (what, html.escape(output), back_link))
 
@@ -2414,6 +2574,9 @@ def main(argv=None):
     g.add_argument("--ordered", nargs="?", const="yes", choices=["yes", "cancel"],
                    help="pellets ordered: pause the daily reminders until the "
                         "delivery (--ordered cancel to resume them)")
+    g.add_argument("--ash-emptied", nargs="?", const="now", metavar="HOURS",
+                   help="ash bin emptied: restart the ash count (from HOURS, or "
+                        "the current reading)")
     g.add_argument("--serve", action="store_true",
                    help="serve the status page and its reset button")
     g.add_argument("--ecobee-history", nargs=2, metavar=("FROM", "TO"),
@@ -2445,6 +2608,14 @@ def main(argv=None):
             return undo()
         if args.ordered:
             return set_ordered(args.ordered == "yes")
+        if args.ash_emptied is not None:
+            if args.ash_emptied == "now":
+                return ash_emptied()
+            try:
+                value = float(args.ash_emptied.replace(",", ""))
+            except ValueError:
+                raise SetupError("%r is not a number." % args.ash_emptied)
+            return ash_emptied(value)
         if args.delivered is not None:
             if args.delivered == "now":
                 return run(True, None, interactive=True)
