@@ -159,7 +159,7 @@ In **Control Panel → Task Scheduler** create two tasks:
    - Run command (the first two lines stop a copy that is already running, so clicking **Run** doubles as a restart; DSM can't stop this kind of task itself):
 
      ```
-     pkill -f "^python3 .*pellet_watch.py --serve"
+     pkill -f "^[^ ]*python[0-9.]* [^ ]*pellet_watch[.]py --serve"
      sleep 2
      setsid nohup python3 /volume1/scripts/pellet_watch/pellet_watch.py --serve >/dev/null 2>&1 &
      ```

@@ -19,14 +19,17 @@ LOG="$DIR/pellet_watch_restarts.log"          # human-readable, trimmed
 TIMES="$DIR/pellet_watch_check.times"         # one epoch per restart, trimmed
 MAILED="$DIR/pellet_watch_check.mailed"       # mtime = last email
 LOCK="$DIR/pellet_watch_check.lock"
-PATTERN='^python3 .*pellet_watch.py --serve'  # same as the Boot-up task's pkill
+# The --serve process, whatever the Python binary is called (python3,
+# /usr/bin/python3.8, ...); a shell whose command line merely mentions it
+# doesn't start with a python binary, so it never matches.
+PATTERN='^[^ ]*python[0-9.]* [^ ]*pellet_watch[.]py --serve'
 
 GRACE=${PW_CHECK_GRACE:-120}        # leave a copy started this recently alone
 BOOT_GRACE=${PW_CHECK_BOOT_GRACE:-180}  # skip checks this soon after boot
 RECHECK=${PW_CHECK_RECHECK:-15}     # wait before calling it down
 MAIL_EVERY=3600                     # at most one email an hour
 KEEP_LINES=200
-export PATH="/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+export PATH="$PATH:/usr/bin:/bin:/usr/sbin:/sbin"   # same python3 as the tasks
 
 now() { date +%s; }
 stamp() { date '+%Y-%m-%d %H:%M:%S'; }
