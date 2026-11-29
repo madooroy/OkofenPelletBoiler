@@ -173,6 +173,30 @@ For both tasks, the safest user is a dedicated non-admin DSM account (e.g. `pell
 
 Page: `http://YOUR-NAS/pellets/pellets.html`. If the DSM firewall is on, allow port 8765 from your LAN. The button posts to plain `http://`, so open the page over `http://` too (an `https://` page will warn about or block the form).
 
+### Restart check (Synology)
+
+`nas/pellet_watch_check.sh` keeps `--serve` (the page, the minute logger and the
+ecobee heat dump) running between reboots. Copy it next to `pellet_watch.py`
+and add a scheduled task that runs every 5 minutes as root:
+
+```
+bash /volume1/scripts/pellet_watch/pellet_watch_check.sh
+```
+
+Each check looks for the `--serve` process and asks its page for
+`/health` (10 s timeout; this also reports a stalled minute logger). If either
+fails, it restarts it, logs the reason to `pellet_watch_restarts.log` (last
+200 lines), and emails through pellet_watch's own email settings at most once
+an hour, saying so if it restarted more than 3 times in that hour. It never
+starts a second copy: checks take a lock, skip the first 3 minutes after boot,
+and leave a copy started in the last 2 minutes alone.
+
+To start or restart it the same way (for example from the Boot-up task):
+
+```
+bash /volume1/scripts/pellet_watch/pellet_watch_check.sh --start
+```
+
 ## 3b. Raspberry Pi / Linux
 
 The `--serve` mode also serves the page, so no web server is needed. The page is at `http://PI-ADDRESS:8765/`.

@@ -18,3 +18,7 @@ pellet_watch_ecobee_token.json.tmp
 pellet_watch_dump_*.csv
 pellet_watch_ecobee.lock
 pellet_watch_ecobee_token.json.*.tmp
+pellet_watch_restarts.log*
+pellet_watch_check.times*
+pellet_watch_check.mailed
+pellet_watch_check.lock/

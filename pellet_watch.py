@@ -1675,6 +1675,10 @@ class ResetHandler(BaseHTTPRequestHandler):
         if not self._host_ok():
             return self._send(403, "<p>Forbidden.</p>")
         path = urllib.parse.urlsplit(self.path).path
+        if path == "/health":            # for nas/pellet_watch_check.sh
+            if _logger_stalled():
+                return self._send(503, "logger stalled")
+            return self._send(200, "ok")
         files = {"/": (HTML_PATH, "text/html; charset=utf-8"),
                  "/pellets.html": (HTML_PATH, "text/html; charset=utf-8"),
                  "/pellets-icon.png": (ICON_PATH, "image/png")}
@@ -2533,10 +2537,21 @@ def _config_mtime():
         return None
 
 
+_LOGGER_BEAT = [None]       # time the minute logger last started a pass (for /health)
+
+
+def _logger_stalled():
+    """True if the minute logger is on but hasn't started a pass for a while."""
+    beat = _LOGGER_BEAT[0]
+    return bool(LOG_SECONDS and beat and
+                time.time() - beat > max(300, 3 * LOG_SECONDS))
+
+
 def logger_loop():
     seen = _config_mtime()
     while True:
         start = time.time()
+        _LOGGER_BEAT[0] = start
         now = _config_mtime()
         if now != seen:                  # settings changed: pick them up
             seen = now
@@ -2553,6 +2568,7 @@ def logger_loop():
 
 def serve():
     if LOG_SECONDS:
+        _LOGGER_BEAT[0] = time.time()
         threading.Thread(target=logger_loop, daemon=True).start()
         print("Logging boiler readings every %d s to %s" % (
             LOG_SECONDS, os.path.join(DATA_PATH, "pellet_watch_log_YYYY-MM.csv")))
@@ -2587,6 +2603,11 @@ def main(argv=None):
                    help="show the ecobee thermostats the heat dump would use")
     g.add_argument("--ecobee-dump-test", action="store_true",
                    help="set a real 3-minute dump hold to test the ecobee control")
+    g.add_argument("--send-mail", metavar="SUBJECT",
+                   help="email SUBJECT with the text on stdin, using the email "
+                        "settings (for nas/pellet_watch_check.sh)")
+    g.add_argument("--serve-port", action="store_true",
+                   help="print the --serve port from the settings and exit")
     g.add_argument("--test-notify", action="store_true",
                    help="send a test email / ntfy push with the current settings")
     args = p.parse_args(argv)
@@ -2595,6 +2616,15 @@ def main(argv=None):
         if args.serve:
             serve()
             return 0
+        if args.serve_port:
+            print(SERVE_PORT)
+            return 0
+        if args.send_mail is not None:
+            body = sys.stdin.read()
+            sent = send_mail(args.send_mail, body or args.send_mail)
+            print({True: "Email sent.", False: "Email could not be sent.",
+                   None: "Email is off (no SMTP_USER in the settings)."}[sent])
+            return 0 if sent else 1
         if args.test_notify:
             return test_notify()
         if args.ecobee_status:
