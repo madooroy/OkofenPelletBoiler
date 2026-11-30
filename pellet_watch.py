@@ -401,6 +401,7 @@ def read_boiler_once():
         "modulation": _plain(pe1.get("L_modulation")),
         "state": _plain(pe1.get("L_state")),
         "statetext": _text(pe1.get("L_statetext")),
+        "burner_contact": _flag(pe1.get("L_br")),
     }
     return hours, starts, extra
 
@@ -463,6 +464,20 @@ def _setpoint(extra):
     (the boiler then reports a placeholder such as 8 degC)."""
     v = extra.get("boiler_set")
     return v if v is not None and v >= 40 else None
+
+
+def _flag(value):
+    """1/0 from the boiler's true/false (or 1/0) fields; None if absent."""
+    if isinstance(value, dict):
+        value = value.get("val")
+    if value is None:
+        return None
+    v = str(value).strip().lower()
+    if v in ("true", "1", "on"):
+        return 1
+    if v in ("false", "0", "off"):
+        return 0
+    return None
 
 
 def _text(value):
@@ -782,7 +797,7 @@ def find_outages(since):
         if cur is None:
             if prev and t - prev[0] >= OUTAGE_GAP_S:
                 cur = list(prev)
-            elif state == 11:
+            elif state in STOP_STATES:
                 cur = list(row)
             if cur is not None:
                 burn = None
@@ -2318,7 +2333,7 @@ def heat_dump_step(extra, now=None):
         if _dump["day"] != today:
             _dump.update(day=today, count=0, fails={}, tcool={})
         if (boiler < ECOBEE_DUMP_START_C or state in FIRING_STATES
-                or state == ERROR_STATE
+                or state in STOP_STATES
                 or now < _dump["cooldown"] or _dump["count"] >= ECOBEE_DUMP_MAX_PER_DAY):
             return
         prev = [b for b in last[:-1] if b is not None]
@@ -2449,6 +2464,9 @@ def ecobee_dump_test(minutes=5):
 # --- boiler error alert ------------------------------------------------------
 
 ERROR_STATE = 11
+# States in which the boiler has stopped and needs someone: error, ash box
+# full, out of pellets. Each gets the boiler-stopped alert.
+STOP_STATES = {11: "an error", 8: "ash box full (! Ash !)", 9: "no pellets (! Pellets !)"}
 SUCTION_STATE = 7
 _suction = {"start": None, "alerted_day": None}
 
@@ -2508,13 +2526,14 @@ def boiler_error_step(extra, now=None, from_check=False):
 
     def change(st):
         err = st.get("boiler_error")
-        if extra.get("state") == ERROR_STATE:
+        if extra.get("state") in STOP_STATES:
             if not err:
-                err = st["boiler_error"] = {"since": now, "alerted": False}
+                err = st["boiler_error"] = {"since": now, "alerted": False,
+                                            "state": extra.get("state")}
             changed = err.pop("ok_since", None) is not None
             if not err["alerted"] and now - err["since"] >= wait:
                 err["alerted"] = True    # claimed under the lock: sent once
-                news.append(("error", err["since"]))
+                news.append(("error", err["since"], err.get("state", ERROR_STATE)))
                 return None
             return None if changed or err["since"] == now else False
         if not err:
@@ -2527,14 +2546,25 @@ def boiler_error_step(extra, now=None, from_check=False):
             return None
         if now - err["ok_since"] >= ERROR_CLEAR_MINUTES * 60:
             st.pop("boiler_error")
-            news.append(("ok", err["since"]))
+            news.append(("ok", err["since"], err.get("state", ERROR_STATE)))
             return None
         return False
     _update_state(change)
     delivered = True
-    for kind, since in news:
+    for kind, since, st_code in news:
         when = time.strftime("%H:%M", time.localtime(since))
-        if kind == "error":
+        if kind == "error" and st_code == 8:
+            title = "Boiler stopped: ash box full"
+            msg = ("The boiler has shown \"! Ash !\" since %s and is not heating "
+                   "(water %s). Empty the ash box, then press \"Ash bin emptied\" on "
+                   "the pellets page." % (when, fmt_temp(extra.get("boiler"))))
+        elif kind == "error" and st_code == 9:
+            title = "Boiler stopped: no pellets"
+            msg = ("The boiler has shown \"! Pellets !\" since %s and is not heating "
+                   "(water %s). The silo or the hopper is empty, or pellets are not "
+                   "reaching the boiler. Check the pellet level and the suction hoses."
+                   % (when, fmt_temp(extra.get("boiler"))))
+        elif kind == "error":
             title = "Boiler stopped with an error"
             msg = ("The boiler has reported an error since %s and is not heating "
                    "(water %s). Check myPelletronic > General > Info for the code. "
@@ -2542,7 +2572,8 @@ def boiler_error_step(extra, now=None, from_check=False):
                    "reaching the pickup." % (when, fmt_temp(extra.get("boiler"))))
         else:
             title = "Boiler running again"
-            msg = "The boiler error from %s has cleared." % when
+            msg = "The boiler stop from %s (%s) has cleared." % (
+                when, STOP_STATES.get(st_code, "an error"))
         sent = send_mail(title, msg)
         pushed = push(title, msg, PAGE_URL, priority="high" if kind == "error" else "default")
         print("%s. %s" % (title, msg))
@@ -2561,7 +2592,24 @@ def boiler_error_step(extra, now=None, from_check=False):
 
 LOG_FIELDS = ["time", "outdoor_c", "boiler_c", "boiler_set_c", "chamber_c",
               "modulation", "state", "statetext", "burner_hours", "starts",
-              "suggested_c"]
+              "suggested_c", "burner_contact"]
+
+
+def _ensure_log_header(path):
+    """Bring an existing month's log up to LOG_FIELDS (new columns are added
+    at the end, so old rows simply have them empty)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            first = f.readline()
+            if first.rstrip("\r\n").split(",") == LOG_FIELDS:
+                return
+            rest = f.read()
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(",".join(LOG_FIELDS) + "\n" + rest)
+        os.replace(tmp, path)
+    except OSError:
+        pass
 
 
 def log_once():
@@ -2573,9 +2621,12 @@ def log_once():
     row = [time.strftime("%Y-%m-%d %H:%M:%S"), extra.get("outdoor"),
            extra.get("boiler"), extra.get("boiler_set"), extra.get("chamber"),
            extra.get("modulation"), extra.get("state"), extra.get("statetext"),
-           hours, starts, suggested_setpoint(extra.get("outdoor"))]
+           hours, starts, suggested_setpoint(extra.get("outdoor")),
+           extra.get("burner_contact")]
     path = os.path.join(DATA_PATH, time.strftime("pellet_watch_log_%Y-%m.csv"))
     new = not os.path.exists(path)
+    if not new:
+        _ensure_log_header(path)
     with open(path, "a", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         if new:

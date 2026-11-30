@@ -252,6 +252,15 @@ python3 pellet_watch.py --undo                 # undo the last restart
 
 Readings that can't be right (higher than the boiler's current reading, far in the past, or not a number) are refused. Each restart is logged in the state file with the old and new readings, which is what `--undo` uses.
 
+## Boiler stopped: error, ash box full, no pellets
+
+The minute logger alerts (push + email) when the boiler sits for `ERROR_ALERT_MINUTES` in its error state
+(11), "! Ash !" (8, ash box full) or "! Pellets !" (9, out of pellets), and again when it is running
+normally for 5 minutes.
+
+The minute log also records `burner_contact` (the boiler's `L_br`, 1/0): whether a zone or the hot-water
+tank is calling for heat. Older months' logs gain the column automatically, empty for earlier rows.
+
 ## Pellet suction warning
 
 The boiler fills its day hopper from the silo by suction, normally at set times and in 2-6 minutes.
