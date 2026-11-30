@@ -252,6 +252,14 @@ python3 pellet_watch.py --undo                 # undo the last restart
 
 Readings that can't be right (higher than the boiler's current reading, far in the past, or not a number) are refused. Each restart is logged in the state file with the old and new readings, which is what `--undo` uses.
 
+## Pellet suction warning
+
+The boiler fills its day hopper from the silo by suction, normally at set times and in 2-6 minutes.
+A fill that runs `SUCTION_ALERT_MINUTES` (10) or longer is timing out and will be retried: the silo is
+nearly empty, or the feed is blocked or faulty. The minute logger then sends one high-priority push and an
+email that day. On the author's boiler this fired at 08:10 on the morning the auger failed, and on the
+morning the silo ran low, a day before it was noticed. `0` turns it off.
+
 ## Ash bin
 
 The page shows a second bar under the dial: burner hours since the ash bin was

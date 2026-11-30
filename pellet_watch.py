@@ -177,6 +177,11 @@ LOG_KEEP_MONTHS = 3
 # the --serve logger (LOG_SECONDS) and at every scheduled check.
 ERROR_ALERT = True
 ERROR_ALERT_MINUTES = 3
+# Pellet suction (filling the boiler's day hopper from the silo) normally takes
+# 2-6 minutes. A run this long means it is timing out and will retry: the silo
+# is nearly empty, or the feed is blocked or faulty. One push + email a day.
+# 0 turns it off.
+SUCTION_ALERT_MINUTES = 10
 
 # Optional ecobee heat dump (trial). After a burn, if the boiler water climbs
 # past ECOBEE_DUMP_START_C with no zone calling, raise one ecobee's setpoint by
@@ -240,6 +245,7 @@ SETTING_TYPES = {
     "SETPOINT_HINT_DAYS": (int, float), "SETPOINT_HINT_MIN": (int, float, type(None)),
     "LOG_SECONDS": int, "LOG_KEEP_MONTHS": int, "DATA_DIR": str,
     "ERROR_ALERT": bool, "ERROR_ALERT_MINUTES": (int, float),
+    "SUCTION_ALERT_MINUTES": (int, float),
     "ECOBEE_DUMP": bool, "ECOBEE_DUMP_DRY_RUN": bool, "ECOBEE_DUMP_THERMOSTAT": str, "ECOBEE_DUMP_THERMOSTATS": list,
     "ECOBEE_DUMP_START_C": (int, float), "ECOBEE_DUMP_STOP_C": (int, float),
     "ECOBEE_DUMP_MINUTES": (int, float), "ECOBEE_DUMP_BUMP_F": (int, float),
@@ -2443,6 +2449,39 @@ def ecobee_dump_test(minutes=5):
 # --- boiler error alert ------------------------------------------------------
 
 ERROR_STATE = 11
+SUCTION_STATE = 7
+_suction = {"start": None, "alerted_day": None}
+
+
+def suction_step(extra, now=None):
+    """Warn once a day when a hopper fill (suction) runs too long."""
+    if not SUCTION_ALERT_MINUTES or extra.get("state") is None:
+        return True
+    now = now or time.time()
+    if extra.get("state") != SUCTION_STATE:
+        _suction["start"] = None
+        return True
+    if _suction["start"] is None:
+        _suction["start"] = now
+        return True
+    mins = (now - _suction["start"]) / 60.0
+    day = time.strftime("%Y-%m-%d", time.localtime(now))
+    if mins < SUCTION_ALERT_MINUTES or _suction["alerted_day"] == day:
+        return True
+    _suction["alerted_day"] = day
+    since = time.strftime("%H:%M", time.localtime(_suction["start"]))
+    title = "Pellet suction struggling"
+    msg = ("Filling the boiler's hopper has been running since %s (%.0f min; normally "
+           "2-6). It will time out and retry. The silo is probably nearly empty, or "
+           "the feed is blocked. Check the pellet level and the suction hoses."
+           % (since, mins))
+    sent = send_mail(title, msg)
+    pushed = push(title, msg, PAGE_URL, priority="high")
+    print("%s. %s" % (title, msg))
+    if not sent and not pushed:
+        _suction["alerted_day"] = None   # try again next minute
+        return False
+    return True
 ERROR_CLEAR_MINUTES = 5                  # running this long before "running again"
 
 
@@ -2543,7 +2582,7 @@ def log_once():
             w.writerow(LOG_FIELDS)
         w.writerow(["" if v is None else v for v in row])
     prune_logs("pellet_watch_log_????-??.csv")
-    for step in (boiler_error_step, heat_dump_step):
+    for step in (boiler_error_step, suction_step, heat_dump_step):
         try:
             step(extra)
         except Exception as e:           # never let these stop the logger
