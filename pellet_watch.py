@@ -194,6 +194,12 @@ ECOBEE_DUMP_DRY_RUN = False      # True = only log what it would do
 ECOBEE_DUMP_THERMOSTAT = ""      # thermostat name, or use the list below
 ECOBEE_DUMP_THERMOSTATS = []     # names in order of preference; the first one
                                  # that can take the heat gets the dump
+ECOBEE_DUMP_DAY_FIRST = ""       # optional: the thermostat that gets the dump
+ECOBEE_DUMP_NIGHT_FIRST = ""     # first by day / at night (e.g. "Main Floor" /
+                                 # "Upstairs"), unless its room is already
+ECOBEE_DUMP_FIRST_MAX_OVER_F = 5 # this far over its setpoint; then the coolest
+                                 # zone (relative to its setpoint) as before
+ECOBEE_DUMP_NIGHT_HOURS = [22, 5]  # night = 22:00 to 05:00, local time
 ECOBEE_DUMP_START_C = 82.8       # 181 degF
 ECOBEE_DUMP_STOP_C = 80.0        # 176 degF: the zone keeps running a minute or
                                  # two after release, so stop early enough
@@ -247,6 +253,8 @@ SETTING_TYPES = {
     "ERROR_ALERT": bool, "ERROR_ALERT_MINUTES": (int, float),
     "SUCTION_ALERT_MINUTES": (int, float),
     "ECOBEE_DUMP": bool, "ECOBEE_DUMP_DRY_RUN": bool, "ECOBEE_DUMP_THERMOSTAT": str, "ECOBEE_DUMP_THERMOSTATS": list,
+    "ECOBEE_DUMP_DAY_FIRST": str, "ECOBEE_DUMP_NIGHT_FIRST": str,
+    "ECOBEE_DUMP_FIRST_MAX_OVER_F": (int, float), "ECOBEE_DUMP_NIGHT_HOURS": list,
     "ECOBEE_DUMP_START_C": (int, float), "ECOBEE_DUMP_STOP_C": (int, float),
     "ECOBEE_DUMP_MINUTES": (int, float), "ECOBEE_DUMP_BUMP_F": (int, float),
     "ECOBEE_DUMP_MAX_PER_DAY": int, "ECOBEE_DUMP_NOTIFY": bool,
@@ -347,6 +355,17 @@ def load_config():
     if g["ECOBEE_DUMP"] and not (g["ECOBEE_DUMP_THERMOSTAT"] or g["ECOBEE_DUMP_THERMOSTATS"]):
         raise SetupError("ECOBEE_DUMP needs ECOBEE_DUMP_THERMOSTATS (the thermostats' "
                          "name; --ecobee-status lists them)")
+    nh = g["ECOBEE_DUMP_NIGHT_HOURS"]
+    if not (len(nh) == 2 and all(isinstance(h, int) and 0 <= h <= 23 for h in nh)):
+        raise SetupError("ECOBEE_DUMP_NIGHT_HOURS must be [start hour, end hour], "
+                         "e.g. [22, 5]")
+    if not 0 < g["ECOBEE_DUMP_FIRST_MAX_OVER_F"] <= 20:
+        raise SetupError("ECOBEE_DUMP_FIRST_MAX_OVER_F must be 1-20 (degF)")
+    names = [n.lower() for n in g["ECOBEE_DUMP_THERMOSTATS"] if isinstance(n, str)]
+    names += [g["ECOBEE_DUMP_THERMOSTAT"].lower()] if g["ECOBEE_DUMP_THERMOSTAT"] else []
+    for k in ("ECOBEE_DUMP_DAY_FIRST", "ECOBEE_DUMP_NIGHT_FIRST"):
+        if g[k] and g[k].lower() not in names:
+            raise SetupError("%s (%r) must also be in ECOBEE_DUMP_THERMOSTATS" % (k, g[k]))
     if not 0 < g["ECOBEE_DUMP_MINUTES"] <= 30 or not 0 < g["ECOBEE_DUMP_BUMP_F"] <= 5:
         raise SetupError("ECOBEE_DUMP_MINUTES must be 1-30 and ECOBEE_DUMP_BUMP_F 1-5")
     if g["LOG_SECONDS"] and g["LOG_SECONDS"] < 30:
@@ -2159,6 +2178,31 @@ def _dump_candidates(stats):
     return out
 
 
+def _dump_night(now):
+    """True between ECOBEE_DUMP_NIGHT_HOURS start and end (local time)."""
+    start, end = ECOBEE_DUMP_NIGHT_HOURS
+    h = time.localtime(now).tm_hour
+    if start == end:
+        return False
+    return start <= h < end if start < end else (h >= start or h < end)
+
+
+def _dump_pick(usable, now):
+    """usable: (over, order, thermostat) tuples, over in tenths of a degF.
+    The day/night zone if set and not already too warm, else the coolest."""
+    night = _dump_night(now)
+    first = ECOBEE_DUMP_NIGHT_FIRST if night else ECOBEE_DUMP_DAY_FIRST
+    why = ""
+    if first:
+        hit = next((u for u in usable if (u[2]["name"] or "").lower() == first.lower()), None)
+        if hit and hit[0] < ECOBEE_DUMP_FIRST_MAX_OVER_F * 10:
+            return hit, "%s zone first" % ("night" if night else "day")
+        why = ("%s room already %.1f degF over" % (first, hit[0] / 10.0) if hit
+               else "%s not available" % first)
+    best = sorted(usable, key=lambda x: (x[0], x[1]))[0]
+    return best, "coolest zone" + ("; " + why if why else "")
+
+
 def _dump_target(stats):
     return _dump_candidates(stats)[0]
 
@@ -2368,23 +2412,23 @@ def heat_dump_step(extra, now=None):
                 over = (c["actual"] - c["heat"] if c.get("actual") is not None
                         and c.get("heat") is not None else 0)
                 usable.append((over, i, c))
-        # the coolest zone (relative to its setpoint) takes the heat; the
-        # list order breaks ties
-        usable.sort(key=lambda x: (x[0], x[1]))
-        t = usable[0][2] if usable else None
-        bump = ECOBEE_DUMP_BUMP_F
-        if t is not None and usable[0][0] >= DUMP_ROOM_MARGIN_F * 10:
-            bump = max(bump, DUMP_WARM_BUMP_F)   # ecobee ignored +3 here before
-        if t is None:
+        if not usable:
             _dump["cooldown"] = now + 15 * 60
             _dump_log("skip", boiler, "", "; ".join(why_not))
             return
+        # the day/night zone first, unless its room is already well over;
+        # otherwise the coolest zone (relative to its setpoint), list order
+        # breaking ties
+        (over, _i, t), chose = _dump_pick(usable, now)
+        bump = ECOBEE_DUMP_BUMP_F
+        if over >= DUMP_ROOM_MARGIN_F * 10:
+            bump = max(bump, DUMP_WARM_BUMP_F)   # ecobee ignored +3 here before
         _dump["count"] += 1
         if ECOBEE_DUMP_DRY_RUN:
             _dump["active"] = {"id": t["identifier"], "name": t["name"], "heat": None,
                                "end": None, "start": now, "now": now, "peak": boiler,
                                "checked": True, "dry": True}
-            _dump_log("would start", boiler, t["name"], "dry run")
+            _dump_log("would start", boiler, t["name"], "dry run; " + chose)
             return
         try:
             heat, end_s = ecobee_hold(t, ECOBEE_DUMP_MINUTES, bump)
@@ -2402,8 +2446,8 @@ def heat_dump_step(extra, now=None):
                            "end": end_s, "start": now, "now": now, "peak": boiler,
                            "b0": boiler, "checked": False}
         _dump_log("start", boiler, t["name"], "hold %.1f degF for up to %d min (room %.1f, "
-                  "setpoint %.1f)" % (heat / 10.0, ECOBEE_DUMP_MINUTES, (t.get("actual") or 0) / 10.0,
-                                     (t.get("heat") or 0) / 10.0))
+                  "setpoint %.1f; %s)" % (heat / 10.0, ECOBEE_DUMP_MINUTES, (t.get("actual") or 0) / 10.0,
+                                         (t.get("heat") or 0) / 10.0, chose))
 
 
 def ecobee_status():

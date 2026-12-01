@@ -425,7 +425,14 @@ e.g. `["Main Floor", "Upstairs"]`: each dump goes to the coolest one relative to
 its setpoint (the list order breaks ties), skipping any not in heat mode or
 ignoring holds today. If even that room is 1.5 degF or more above its
 setpoint the hold is set 5 degF above the room instead of 3. A single `"ECOBEE_DUMP_THERMOSTAT"` name still
-works. Check with:
+works.
+
+To prefer one zone by day and another at night, set `"ECOBEE_DUMP_DAY_FIRST"`
+and `"ECOBEE_DUMP_NIGHT_FIRST"` (names from the list), with night given by
+`"ECOBEE_DUMP_NIGHT_HOURS"` (`[22, 5]` = 22:00 to 05:00). That zone gets the
+dump unless its room is already `"ECOBEE_DUMP_FIRST_MAX_OVER_F"` (5) degF or
+more above its setpoint, or it can't take the heat today; then the coolest
+zone does, as above. The dump log says which rule picked the zone. Check with:
 
 ```
 python3 pellet_watch.py --ecobee-status     # read-only
