@@ -1235,6 +1235,12 @@ def ash_emptied(value=None):
             print("No count yet: run pellet_watch.py once first.")
             return 2
         old = state.get("ash") or {}
+        prev = (old.get("emptied") or [None])[-1]
+        if (prev and old.get("baseline") == new
+                and 0 <= time.time() - prev.get("time", 0) < REPEAT_TAP_S):
+            print("Already marked emptied at %.0f h (%s): nothing changed."
+                  % (new, _when(prev["time"])))
+            return 0
         hist = (old.get("emptied") or []) + [{"time": time.time(), "baseline": new,
                                               "old_baseline": old.get("baseline")}]
         state["ash"] = {"baseline": new, "notified": [], "emptied": hist[-30:]}
@@ -1294,6 +1300,7 @@ form.ordform button.small{padding:.3rem .7rem;font-size:.85rem;background:#444;c
 table{width:100%;margin-top:1rem;border-collapse:collapse}
 td{padding:.45rem 0;border-bottom:1px solid #444}
 td:last-child{text-align:right}
+.okbox{background:#1f4a2a;color:#d8f5dc;border-radius:.5rem;padding:.6rem .8rem;margin:.8rem 0}
 .warnbox{background:#5a1f1f;color:#fdd;border-radius:.5rem;padding:.6rem .8rem;margin:.8rem 0}
 .foot{color:#888;font-size:.8rem;margin-top:1rem}
 .reset{margin-top:1.5rem;background:#333;border-radius:.6rem;padding:.7rem .9rem}
@@ -1363,7 +1370,7 @@ def render_page(now_hours, state, level, error=None, extra=None):
                         if deliveries else "")
         parts.append("""
 <div class="badge" style="background:%s">%s</div>
-%s
+%s%s
 <div class="big">%.0f <span>of %d h</span></div>
 %s
 %s
@@ -1375,7 +1382,7 @@ def render_page(now_hours, state, level, error=None, extra=None):
 <tr><td>Hard stop</td><td>%s h (%d)</td></tr>
 %s
 </table>
-%s""" % (colors[level], labels[level], gauge_svg(used, order, stop), used, stop,
+%s""" % (colors[level], labels[level], done_notes(state), gauge_svg(used, order, stop), used, stop,
          order_button + ordered_form(state, level),
          ash_section(state, now_hours, rate),
          "%.0f h" % left if left > 0 else "now",
@@ -1430,6 +1437,46 @@ def write_page(page):
 
 # ----------------------------- commands ------------------------------------
 
+REPEAT_TAP_S = 15 * 60       # a second press this soon, same reading: ignored
+DONE_NOTE_S = 24 * 3600      # how long the page shows "Count restarted ..."
+
+
+def drop_repeat_deliveries(state):
+    """Remove entries left by pressing "Restart the count" again with the
+    same reading (old = new = the previous entry's new, minutes later).
+    Returns how many were removed."""
+    kept, dropped = [], 0
+    for d in state.get("deliveries", []):
+        p = kept[-1] if kept else None
+        if (p and d.get("old_baseline") is not None
+                and d.get("old_baseline") == d.get("new_baseline") == p.get("new_baseline")
+                and 0 <= d.get("time", 0) - p.get("time", 0) < REPEAT_TAP_S):
+            dropped += 1
+            continue
+        kept.append(d)
+    if dropped:
+        state["deliveries"] = kept
+    return dropped
+
+
+def _when(t):
+    return time.strftime("%b %d, %H:%M", time.localtime(t))
+
+
+def done_notes(state, now=None):
+    """Green lines confirming a recent button press."""
+    now = now or time.time()
+    out = []
+    ds = state.get("deliveries", [])
+    if ds and 0 <= now - ds[-1].get("time", 0) < DONE_NOTE_S:
+        out.append("Count restarted %s at %s h." % (
+            _when(ds[-1]["time"]), format(ds[-1]["new_baseline"], ",.0f")))
+    em = ((state.get("ash") or {}).get("emptied") or [])
+    if em and 0 <= now - em[-1].get("time", 0) < DONE_NOTE_S:
+        out.append("Ash bin marked emptied %s." % _when(em[-1]["time"]))
+    return "".join('<div class="okbox">%s</div>\n' % html.escape(n) for n in out)
+
+
 def run(delivered=False, new_baseline=None, interactive=False, attempts=3):
     """One check. With delivered=True, first restart the count from
     new_baseline (or from the boiler's current reading when None).
@@ -1455,9 +1502,19 @@ def run(delivered=False, new_baseline=None, interactive=False, attempts=3):
                                        error=str(e)))
             return 2
 
+        if not first_run and drop_repeat_deliveries(state):
+            print("Removed repeated presses of \"Restart the count\" from the history.")
+        last_d = (state.get("deliveries") or [None])[-1]
         if delivered:
             new = now_hours if new_baseline is None else new_baseline
             check_baseline(new, now_hours)          # SetupError if implausible
+        if (delivered and last_d and state.get("baseline") == new
+                and last_d.get("new_baseline") == new
+                and 0 <= time.time() - last_d.get("time", 0) < REPEAT_TAP_S):
+            print("Already restarted at %.0f h (%s): nothing changed."
+                  % (new, _when(last_d["time"])))
+            delivered = False                # just a normal check from here
+        if delivered:
             state.setdefault("deliveries", []).append(
                 {"time": time.time(), "old_baseline": state.get("baseline"),
                  "new_baseline": new, "reading": now_hours,
