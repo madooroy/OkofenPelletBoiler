@@ -1193,7 +1193,7 @@ def ash_section(state, now_hours, rate):
     return """
 <div class="ash">
 <div class="ashhead"><span>Ash bin</span><span class="%s">%.0f of %d h</span></div>
-<div class="ashbar %s" role="img" aria-label="Ash bin %.0f of %d hours"><div style="width:%.1f%%"></div></div>
+<div class="ashbar %s" style="--warn:%.1f%%" role="img" aria-label="Ash bin %.0f of %d hours"><div style="width:%.1f%%"></div></div>
 <div class="ashends"><span>Empty</span><span>Full</span></div>
 <div class="ashnote">%s</div>
 <form method="post" class="ashform" onsubmit="return confirm('Ash bin emptied? This restarts the ash count from now.')">
@@ -1208,7 +1208,9 @@ def ash_section(state, now_hours, rate):
   }
 })();
 </script>
-</div>""" % (level, used, ASH_EMPTY_HOURS, level, used, ASH_EMPTY_HOURS,
+</div>""" % (level, used, ASH_EMPTY_HOURS, level,
+             100.0 * min(ASH_WARN_HOURS, ASH_EMPTY_HOURS) / ASH_EMPTY_HOURS,
+             used, ASH_EMPTY_HOURS,
              min(100.0, 100.0 * used / ASH_EMPTY_HOURS), note, SERVE_PORT)
 
 
@@ -1315,11 +1317,11 @@ td:last-child{text-align:right}
 .ashhead{display:flex;justify-content:space-between;font-size:.9rem;margin-bottom:.3rem}
 .ashhead span:first-child{color:#9c9;font-weight:600}
 .ashhead .warn{color:#e0a100}.ashhead .full{color:#ff6b5a;font-weight:700}
-.ashbar{height:18px;background:#8c8c8c;border-radius:9px;overflow:hidden;
-  outline:2px solid #d0d0d0;outline-offset:2px}
-.ashbar div{height:100%;background:#111}
-.ashbar.warn{outline-color:#e0a100}
-.ashbar.full{outline-color:#d23b2a}
+.ashbar{height:18px;border-radius:9px;overflow:hidden;
+  outline:2px solid #d0d0d0;outline-offset:2px;
+  background:linear-gradient(to right,#2f6b3a 0 var(--warn),#8a6a12 var(--warn) 100%)}
+.ashbar div{height:100%;background:#9a9a9a}
+.ashbar.full div{background:#d23b2a}
 .ashends{display:flex;justify-content:space-between;font-size:.75rem;color:#aaa;margin-top:.2rem}
 .ashnote{font-size:.8rem;color:#aaa;margin-top:.2rem}
 form.ashform{text-align:center;margin:.6rem 0 0}
