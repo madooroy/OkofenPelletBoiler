@@ -2789,7 +2789,20 @@ def serve():
     server.daemon_threads = True
     print("Pellet watch: page and reset button on port %d" % SERVE_PORT)
     sys.stdout.flush()
+    threading.Thread(target=_redraw_on_start, daemon=True).start()
     server.serve_forever()
+
+
+def _redraw_on_start(delay=10):
+    """One check shortly after --serve starts, so a newly installed version
+    shows on the page straight away instead of at the next scheduled check."""
+    time.sleep(delay)
+    try:
+        run(interactive=True, attempts=2)
+        print("Page redrawn after start.")
+    except Exception as e:               # the scheduled check redraws it later
+        print("Redraw after start failed: %s" % e)
+    sys.stdout.flush()
 
 
 def main(argv=None):
